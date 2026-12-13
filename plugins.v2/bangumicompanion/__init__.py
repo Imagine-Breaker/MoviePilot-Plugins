@@ -15,20 +15,30 @@ from app.plugins import _PluginBase
 from app.schemas.types import EventType, MediaType
 
 try:
+    from app.plugins.bangumicompanion import ledger, notify
     from app.plugins.bangumicompanion.client import BangumiClient
     from app.plugins.bangumicompanion.matcher import BangumiMatcher
-    from app.plugins.bangumicompanion.subs import apply_subscribe_filter, is_subscribed, remember_subscribed
+    from app.plugins.bangumicompanion.subs import (
+        apply_subscribe_filter,
+        find_duplicate_subscription,
+        handle_subscribe_added,
+        is_subscribed,
+        remember_subscribed,
+    )
     from app.plugins.bangumicompanion.ui import BangumiUI
 except ImportError:
     try:
+        from . import ledger, notify
         from .client import BangumiClient
         from .matcher import BangumiMatcher
-        from .subs import apply_subscribe_filter, is_subscribed, remember_subscribed
+        from .subs import apply_subscribe_filter, find_duplicate_subscription, handle_subscribe_added, is_subscribed, remember_subscribed
         from .ui import BangumiUI
     except ImportError:
+        import ledger
+        import notify
         from client import BangumiClient
         from matcher import BangumiMatcher
-        from subs import apply_subscribe_filter, is_subscribed, remember_subscribed
+        from subs import apply_subscribe_filter, find_duplicate_subscription, handle_subscribe_added, is_subscribed, remember_subscribed
         from ui import BangumiUI
 
 
@@ -36,7 +46,7 @@ class BangumiCompanion(_PluginBase):
     plugin_name = "Bangumi追番伴侣"
     plugin_desc = "Bangumi 官方直连：个人想看/在看同步、订阅候选审核、MP订阅反向标在看"
     plugin_icon = "https://raw.githubusercontent.com/Imagine-Breaker/MoviePilot-Plugins/main/icons/miku.jpg"
-    plugin_version = "1.0.4"
+    plugin_version = "1.0.5"
     plugin_author = "Antigravity"
     author_url = "https://github.com/Imagine-Breaker/MoviePilot-Plugins"
     plugin_config_prefix = "bangumicompanion_"
@@ -95,8 +105,11 @@ class BangumiCompanion(_PluginBase):
             self.save_data("history", [])
             self.save_data("candidates", [])
             self.save_data("subscribed", {})
+            ledger.clear(self)
             self._clear = False
             self.__update_config()
+        else:
+            ledger.migrate(self)
 
         if self._enabled or self._onlyonce:
             self._scheduler = BackgroundScheduler(timezone=settings.TZ)
@@ -174,6 +187,7 @@ class BangumiCompanion(_PluginBase):
         target = next((c for c in candidates if c.get("candidate_id") == candidate_id), None)
         if target:
             self.save_data("candidates", [c for c in candidates if c.get("candidate_id") != candidate_id])
+            ledger.mark_ignored(self, target.get("subject_id"), target.get("tmdb_id"), target.get("season"), "用户忽略候选")
             self._record_history(
                 title=target.get("bgm_title"), category="已忽略候选", link=target.get("bgm_link"),
                 poster=target.get("poster"), score=target.get("score"), unique_id=f"bgm:{target.get('subject_id')}",
@@ -198,7 +212,8 @@ class BangumiCompanion(_PluginBase):
         self.save_data("candidates", [])
         return {"success": True, "message": "候选列表已清空！", "data": None}
 
-    def _execute_subscribe(self, item: dict) -> Tuple[bool, str]:
+    def _execute_subscribe(self, item: dict, notify_added: bool = True) -> Tuple[bool, str]:
+        sid = item.get("subject_id")
         try:
             raw_mtype = item.get("mtype")
             mtype = None
@@ -216,12 +231,13 @@ class BangumiCompanion(_PluginBase):
                 season=item.get("season") or 1,
                 exist_ok=True,
                 username="Bangumi",
+                message=False,
             )
             if not sub_id:
+                ledger.mark_failed(self, sid, item.get("tmdb_id"), item.get("season"), msg or "添加订阅失败", ttl_days=1)
                 return False, msg or "添加订阅失败"
 
             # 先记账：即使后续 Bangumi 状态同步失败，也不会在下次运行重复添加
-            sid = item.get("subject_id")
             self._record_history(
                 title=item.get("bgm_title") or item.get("tmdb_title"),
                 category=f"已订阅 ({item.get('source', '手动')})",
@@ -231,6 +247,8 @@ class BangumiCompanion(_PluginBase):
                 score=item.get("score"),
             )
             remember_subscribed(self, sid, item.get("tmdb_id"), item.get("season"))
+            if notify_added:
+                notify.send_subscribe_added(self, item)
 
             apply_subscribe_filter(self, sub_id)
             if self._token and sid:
@@ -241,34 +259,22 @@ class BangumiCompanion(_PluginBase):
             return True, "成功"
         except Exception as err:
             logger.error(f"执行订阅异常: {err}")
+            ledger.mark_failed(self, sid, item.get("tmdb_id"), item.get("season"), str(err), ttl_days=1)
             return False, str(err)
 
     @eventmanager.register(EventType.SubscribeAdded)
     def on_subscribe_added(self, event: Event):
         """MP 订阅反向同步：只要在 MP 订阅番剧，自动在 Bangumi 标记为在看"""
-        if not self._enabled or not self._sync_mp_subscribe or not self.client or not self._token:
-            return
-        try:
-            event_data = event.event_data or {}
-            mediainfo = event_data.get("mediainfo") or {}
-            sub_id = BangumiMatcher.match_mediainfo_to_subject(self.client, mediainfo, event_data.get("extra_info"))
-            if sub_id:
-                ok = self.client.update_collection_status(sub_id, status=3)
-                title = mediainfo.get("title") or mediainfo.get("name") or "番剧"
-                if ok:
-                    logger.info(f"MP 订阅反向同步 Bangumi 成功: {title} (ID: {sub_id}) -> 已标为在看")
-                    self._record_history(
-                        title=f"{title}",
-                        category="订阅同步 (在看)",
-                        link=f"https://bgm.tv/subject/{sub_id}",
-                        poster=mediainfo.get("poster_path") or "",
-                        unique_id=f"mp_sub:{sub_id}",
-                    )
-        except Exception as e:
-            logger.error(f"MP 订阅反向同步 Bangumi 失败: {e}")
+        handle_subscribe_added(self, event)
+
+    @eventmanager.register(EventType.MessageAction)
+    def on_message_action(self, event: Event):
+        """处理 Telegram 候选消息按钮回调。"""
+        notify.handle_action(self, event)
 
     def __sync_all(self):
         logger.info(f"开始拉取 Bangumi 收藏 (模式: {'自动订阅' if self._auto_subscribe else '待确认候选'})...")
+        self.client.reset_circuit()
         subjects: List[Tuple[dict, str]] = []
 
         if self._token and self._user_info:
@@ -284,15 +290,15 @@ class BangumiCompanion(_PluginBase):
 
         history = self.get_data("history") or []
         candidates = self.get_data("candidates") or []
-        subscribed = self.get_data("subscribed") or {}
         handled_uids = {h.get("unique") for h in history}
         cand_sub_ids = {c.get("subject_id") for c in candidates}
+        new_candidates: List[dict] = []
 
         for sub, source in subjects:
             if self._event.is_set():
                 break
             sid = sub.get("id")
-            if not sid or f"bgm:{sid}" in handled_uids or f"bgm:{sid}" in subscribed or sid in cand_sub_ids:
+            if not sid or f"bgm:{sid}" in handled_uids or ledger.should_skip(self, sid) or sid in cand_sub_ids:
                 continue
 
             score = (sub.get("rating") or {}).get("score") if isinstance(sub.get("rating"), dict) else sub.get("score")
@@ -304,12 +310,30 @@ class BangumiCompanion(_PluginBase):
                 if not mediainfo or not mediainfo.tmdb_id:
                     continue
 
-                season = BangumiMatcher.infer_season(self.chain, sub, mediainfo, meta)
+                bgm_title = sub.get("name_cn") or sub.get("name") or mediainfo.title
+                season, season_status, season_reason = BangumiMatcher.resolve_season(self.chain, sub, mediainfo, meta)
+                if season_status == "upcoming":
+                    ledger.mark_upcoming(self, sid, mediainfo.tmdb_id, season, season_reason, ttl_days=3)
+                    logger.info(f"待播出跳过: [{bgm_title}] {season_reason}")
+                    continue
+                if season_status in ("ambiguous", "no_episodes"):
+                    ledger.mark_failed(self, sid, mediainfo.tmdb_id, season, season_reason, ttl_days=3)
+                    logger.warning(f"季号无法确认，暂缓订阅: [{bgm_title}] {season_reason}")
+                    continue
+
                 if is_subscribed(self, mediainfo, meta, season):
                     remember_subscribed(self, sid, mediainfo.tmdb_id, season)
                     continue
 
-                bgm_title = sub.get("name_cn") or sub.get("name") or mediainfo.title
+                duplicate = find_duplicate_subscription(mediainfo, season)
+                if duplicate:
+                    ledger.mark_subscribed(self, sid, duplicate.get("tmdb_id"), duplicate.get("season"))
+                    logger.info(
+                        f"已存在同名订阅，跳过重复添加: [{bgm_title}] -> "
+                        f"{duplicate.get('name')} (TMDb: {duplicate.get('tmdb_id')})"
+                    )
+                    continue
+
                 poster = mediainfo.get_poster_image() or (sub.get("images") or {}).get("common") or ""
                 cand_data = {
                     "candidate_id": f"cand_{sid}",
@@ -323,22 +347,29 @@ class BangumiCompanion(_PluginBase):
                     "tmdb_title": mediainfo.title,
                     "year": mediainfo.year,
                     "season": season,
+                    "season_status": season_status,
                     "mtype": mediainfo.type.value if hasattr(mediainfo.type, "value") else str(mediainfo.type or ""),
                     "add_time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 }
 
                 if self._auto_subscribe:
-                    self._execute_subscribe(cand_data)
-                    handled_uids.add(f"bgm:{sid}")
+                    ok, msg = self._execute_subscribe(cand_data)
+                    if not ok:
+                        logger.warning(f"自动订阅失败 [{bgm_title}]: {msg}")
                 else:
                     candidates.append(cand_data)
                     cand_sub_ids.add(sid)
+                    new_candidates.append(cand_data)
                     logger.info(f"已加入候选队列: {bgm_title} -> TMDb: {mediainfo.title} ({mediainfo.year})")
             except Exception as err:
                 logger.error(f"处理条目 [{sub.get('name')}] 失败: {err}")
 
         if not self._auto_subscribe:
+            if len(candidates) > 200:
+                candidates = candidates[-200:]
             self.save_data("candidates", candidates)
+            if new_candidates:
+                notify.push_candidates(self, new_candidates)
         logger.info("Bangumi 收藏同步完成")
 
     def _record_history(self, title: str, category: str, link: str = "", poster: str = "", unique_id: str = "", score: Any = None):

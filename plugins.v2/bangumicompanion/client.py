@@ -15,7 +15,7 @@ from app.log import logger
 
 class BangumiClient:
     BASE_URL = "https://api.bgm.tv"
-    USER_AGENT = "MoviePilot-BangumiRank/0.1 (https://github.com/honue/MoviePilot-Plugins)"
+    USER_AGENT = "MoviePilot-BangumiCompanion/1.0.5 (https://github.com/Imagine-Breaker/MoviePilot-Plugins)"
 
     def __init__(self, token: str = "", proxy: str = "", interval: float = 1.0):
         self.interval = max(0.2, float(interval))
@@ -32,6 +32,15 @@ class BangumiClient:
         if proxy:
             self.session.proxies = {"http": proxy, "https": proxy}
         self._last_request = 0.0
+        self._consecutive_failures = 0
+        self._offline = False
+        self._proxy_warned = False
+
+    def reset_circuit(self) -> None:
+        """每次同步任务开始时重置熔断状态。"""
+        self._offline = False
+        self._consecutive_failures = 0
+        self._proxy_warned = False
 
     def _throttle(self) -> None:
         gap = time.time() - self._last_request
@@ -47,6 +56,8 @@ class BangumiClient:
         json_data: Optional[dict] = None,
         timeout: int = 15,
     ) -> Any:
+        if self._offline:
+            return None
         url = f"{self.BASE_URL}{path}" if path.startswith("/") else f"{self.BASE_URL}/{path}"
         for attempt in range(1, 4):
             self._throttle()
@@ -59,13 +70,28 @@ class BangumiClient:
                     timeout=timeout,
                 )
             except requests.RequestException as err:
-                logger.warning(f"Bangumi API 请求异常 (第{attempt}次重试): {err}")
-                time.sleep(1.0 * attempt)
+                self._consecutive_failures += 1
+                if "ProxyError" in str(err) and not self._proxy_warned:
+                    self._proxy_warned = True
+                    logger.warning(f"Bangumi API 代理连接失败，请检查代理配置: {err}")
+                if attempt >= 3:
+                    logger.warning(f"Bangumi API 请求失败（已重试 3 次）: {url} - {err}")
+                else:
+                    logger.debug(f"Bangumi API 请求异常（第 {attempt} 次）: {err}")
+                if self._consecutive_failures >= 3:
+                    self._offline = True
+                    logger.warning("Bangumi API 连续失败，本次运行跳过后续远端请求")
+                    return None
+                time.sleep(min(2 ** (attempt - 1), 8))
                 continue
 
+            self._consecutive_failures = 0
             if resp.status_code == 429:
-                logger.warning(f"Bangumi API 429 频率限制，等待重试...")
-                time.sleep(2.0 * attempt)
+                if attempt >= 3:
+                    logger.warning(f"Bangumi API 429 频率限制，重试已用尽: {url}")
+                else:
+                    logger.debug(f"Bangumi API 429 频率限制，等待重试: {url}")
+                time.sleep(min(2 ** attempt, 10))
                 continue
             if resp.status_code in (200, 201, 202, 204):
                 if resp.status_code == 204 or not resp.text.strip():

@@ -13,7 +13,7 @@ class BangumiUI:
                     # 1. 核心运行与模式
                     {"component": "VRow", "content": [
                         {"component": "VCol", "props": {"cols": 12, "md": 4}, "content": [{"component": "VSwitch", "props": {"model": "enabled", "label": "启用插件", "color": "primary"}}]},
-                        {"component": "VCol", "props": {"cols": 12, "md": 4}, "content": [{"component": "VSwitch", "props": {"model": "auto_subscribe", "label": "自动创建订阅", "hint": "关闭时新番进入待确认候选列表", "persistent-hint": True, "color": "info"}}]},
+                        {"component": "VCol", "props": {"cols": 12, "md": 4}, "content": [{"component": "VSwitch", "props": {"model": "auto_subscribe", "label": "自动创建订阅", "hint": "关闭时新番进入待确认候选列表，并推送到通知渠道（Telegram 可直接点按钮）", "persistent-hint": True, "color": "info"}}]},
                         {"component": "VCol", "props": {"cols": 12, "md": 4}, "content": [{"component": "VSwitch", "props": {"model": "onlyonce", "label": "保存后立即运行一次", "color": "warning"}}]},
                     ]},
                     # 2. 账号凭据与网络
