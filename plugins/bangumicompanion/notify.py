@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 
 from app.log import logger
 from app.schemas.message import Notification
-from app.schemas.types import ContentType, NotificationType
+from app.schemas.types import ContentType, MediaType, NotificationType
 
 try:
     from app.plugins.bangumicompanion import ledger
@@ -77,6 +77,34 @@ def push_candidates(plugin: Any, items: List[Dict[str, Any]]) -> None:
             logger.warning(f"候选通知推送失败 [{item.get('bgm_title')}]: {err}")
 
 
+def _resolve_mediainfo(plugin: Any, item: Dict[str, Any]) -> Optional[Any]:
+    """取回订阅项对应的 MediaInfo，供 MP 全局通知模板渲染使用。"""
+    tmdb_id = item.get("tmdb_id")
+    if not tmdb_id:
+        return None
+    mtype = MediaType.TV
+    raw_mtype = item.get("mtype")
+    if raw_mtype:
+        try:
+            mtype = MediaType(raw_mtype)
+        except Exception:
+            mtype = MediaType.TV
+    try:
+        media = plugin.chain.recognize_media(tmdbid=tmdb_id, mtype=mtype, cache=True)
+    except Exception as err:
+        logger.warning(f"订阅通知取回媒体信息失败 [TMDb {tmdb_id}]: {err}")
+        return None
+    if not media:
+        return None
+    season = item.get("season")
+    if season:
+        try:
+            media.season = int(season)
+        except Exception:
+            pass
+    return media
+
+
 def send_subscribe_added(plugin: Any, item: Dict[str, Any]) -> None:
     sid = item.get("subject_id")
     title = f"🎞 {item.get('bgm_title') or item.get('tmdb_title')}{_season_text(item.get('season'))} 已添加订阅"
@@ -89,6 +117,28 @@ def send_subscribe_added(plugin: Any, item: Dict[str, Any]) -> None:
     link = item.get("bgm_link") or (f"https://bgm.tv/subject/{sid}" if sid else None)
     if link:
         lines.append(f"Bangumi：{link}")
+
+    # 优先走 MP 全局通知模板（订阅成功模板由用户自行维护）
+    media = _resolve_mediainfo(plugin, item)
+    if media is not None:
+        try:
+            plugin.chain.post_message(
+                Notification(
+                    mtype=NotificationType.Subscribe,
+                    ctype=ContentType.SubscribeAdded,
+                    image=item.get("poster") or None,
+                    link=link,
+                    username="Bangumi",
+                    save_history=True,
+                ),
+                mediainfo=media,
+                username="Bangumi",
+            )
+            logger.info(f"已通过 MP 模板推送订阅成功通知: {title}")
+            return
+        except Exception as err:
+            logger.warning(f"MP 模板通知发送失败，回退自管文案 [{title}]: {err}")
+
     try:
         _send(
             plugin,

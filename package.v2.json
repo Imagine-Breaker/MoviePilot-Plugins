@@ -2,13 +2,14 @@
   "BangumiCompanion": {
     "name": "Bangumi追番伴侣",
     "description": "Bangumi 官方直连：个人想看/在看同步、订阅候选审核、MP订阅反向标在看",
-    "version": "1.0.5",
+    "version": "1.0.6",
     "v2": true,
     "icon": "https://raw.githubusercontent.com/Imagine-Breaker/MoviePilot-Plugins/main/icons/miku.jpg",
     "author": "Antigravity",
     "author_url": "https://github.com/Imagine-Breaker/MoviePilot-Plugins",
     "level": 1,
     "history": {
+      "v1.0.6": "订阅成功通知改用 MP 全局通知模板渲染：自动取回 MediaInfo 并回填季号，模板不可用或渲染失败时回退插件自管文案，避免与 MP 模板重复维护。",
       "v1.0.5": "修复 MP 通知模板引用 __mediainfo__ 导致的空消息：插件改为自管订阅成功通知；新增季号校验与单季条目回退、基础标题动画重搜、MetaInfo 名称回填、Bangumi API 退避熔断与失败缓存、同名 TMDb 重复条目拦截；新增订阅账本减少重复匹配；候选支持 Telegram 按钮订阅/忽略。",
       "v1.0.4": "已订阅判定同时查询订阅表与订阅历史表：MP 完成订阅后会删除 subscribe 行并写入 subscribehistory，旧逻辑因此每次都判定为未订阅并重复 add()，产生“已添加订阅/完成订阅”通知。",
       "v1.0.3": "修正订阅表直查的数据库会话用法（改用 SessionFactory，原 get_db 为生成器导致直查静默失败），确保已订阅条目被真正跳过；同时修复过滤规则写入。",
