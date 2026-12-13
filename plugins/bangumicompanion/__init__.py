@@ -46,7 +46,7 @@ class BangumiCompanion(_PluginBase):
     plugin_name = "Bangumi追番伴侣"
     plugin_desc = "Bangumi 官方直连：个人想看/在看同步、订阅候选审核、MP订阅反向标在看"
     plugin_icon = "https://raw.githubusercontent.com/Imagine-Breaker/MoviePilot-Plugins/main/icons/miku.jpg"
-    plugin_version = "1.0.6"
+    plugin_version = "1.0.7"
     plugin_author = "Antigravity"
     author_url = "https://github.com/Imagine-Breaker/MoviePilot-Plugins"
     plugin_config_prefix = "bangumicompanion_"
@@ -232,6 +232,7 @@ class BangumiCompanion(_PluginBase):
                 exist_ok=True,
                 username="Bangumi",
                 message=False,
+                **({"best_version": 1, "best_version_full": 1} if mtype != MediaType.MOVIE else {}),
             )
             if not sub_id:
                 ledger.mark_failed(self, sid, item.get("tmdb_id"), item.get("season"), msg or "添加订阅失败", ttl_days=1)

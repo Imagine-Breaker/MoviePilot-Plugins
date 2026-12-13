@@ -45,27 +45,63 @@ def _send(plugin: Any, notification: Notification) -> None:
     plugin.post_message(**payload)
 
 
-def build_candidate(item: Dict[str, Any]) -> Notification:
+def _candidate_title(item: Dict[str, Any]) -> str:
+    return f"🎬 Bangumi 新候选：{item.get('bgm_title') or item.get('tmdb_title')}{_season_text(item.get('season'))}"
+
+
+def _candidate_buttons(item: Dict[str, Any], state: str = "pending") -> List[List[dict]]:
+    """候选消息按钮：pending 可操作，sub/ignored 只保留状态文案，点击为空动作。"""
     sid = item.get("subject_id")
-    title = f"🎬 Bangumi 新候选：{item.get('bgm_title') or item.get('tmdb_title')}{_season_text(item.get('season'))}"
-    buttons = [
-        [
-            {"text": "✅ 订阅", "callback_data": f"{CALLBACK_PREFIX}sub:{sid}"},
-            {"text": "❌ 忽略", "callback_data": f"{CALLBACK_PREFIX}ignore:{sid}"},
-        ]
-    ]
+    if state == "sub":
+        first = {"text": "✅ 已订阅", "callback_data": f"{CALLBACK_PREFIX}done:{sid}"}
+        second = {"text": "❌ 忽略", "callback_data": f"{CALLBACK_PREFIX}done:{sid}"}
+    elif state == "ignored":
+        first = {"text": "✅ 订阅", "callback_data": f"{CALLBACK_PREFIX}done:{sid}"}
+        second = {"text": "❌ 已忽略", "callback_data": f"{CALLBACK_PREFIX}done:{sid}"}
+    else:
+        first = {"text": "✅ 订阅", "callback_data": f"{CALLBACK_PREFIX}sub:{sid}"}
+        second = {"text": "❌ 忽略", "callback_data": f"{CALLBACK_PREFIX}ignore:{sid}"}
+    rows = [[first, second]]
     link = item.get("bgm_link")
     if link:
-        buttons.append([{"text": "🔗 Bangumi 条目", "url": link}])
+        rows.append([{"text": "🔗 Bangumi 条目", "url": link}])
+    return rows
+
+
+def build_candidate(item: Dict[str, Any]) -> Notification:
+    link = item.get("bgm_link")
     return Notification(
         mtype=NotificationType.Plugin,
-        title=title,
+        title=_candidate_title(item),
         text=_candidate_text(item),
         image=item.get("poster") or None,
         link=link or None,
-        buttons=buttons,
+        buttons=_candidate_buttons(item),
         save_history=False,
     )
+
+
+def _edit_candidate(plugin: Any, data: Dict[str, Any], item: Dict[str, Any], state: str) -> bool:
+    """就地更新候选消息：正文与标题保持不变，只替换按钮文案。"""
+    message_id = data.get("original_message_id")
+    chat_id = data.get("original_chat_id")
+    if not message_id or not chat_id:
+        return False
+    try:
+        return bool(
+            plugin.chain.edit_message(
+                channel=data.get("channel"),
+                source=data.get("source"),
+                message_id=message_id,
+                chat_id=chat_id,
+                title=_candidate_title(item),
+                text=_candidate_text(item),
+                buttons=_candidate_buttons(item, state),
+            )
+        )
+    except Exception as err:
+        logger.warning(f"候选消息编辑失败 [{item.get('bgm_title')}]: {err}")
+        return False
 
 
 def push_candidates(plugin: Any, items: List[Dict[str, Any]]) -> None:
@@ -200,7 +236,8 @@ def handle_action(plugin: Any, event: Any) -> None:
         ok, msg = plugin._execute_subscribe(target, notify_added=False)
         if ok:
             plugin.save_data("candidates", [c for c in candidates if str(c.get("subject_id")) != sid])
-            _reply(plugin, data, f"✅ 已订阅：{title}{season_text}")
+            if not _edit_candidate(plugin, data, target, "sub"):
+                _reply(plugin, data, f"✅ 已订阅：{title}{season_text}")
         else:
             _reply(plugin, data, f"❌ 订阅失败：{title}{season_text}", str(msg or "未知错误"))
         return
@@ -215,4 +252,5 @@ def handle_action(plugin: Any, event: Any) -> None:
         score=target.get("score"),
         unique_id=f"bgm:{sid}",
     )
-    _reply(plugin, data, f"已忽略：{title}{season_text}")
+    if not _edit_candidate(plugin, data, target, "ignored"):
+        _reply(plugin, data, f"已忽略：{title}{season_text}")
